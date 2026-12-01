@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from adminhelperbot.api import APIError
 from adminhelperbot.bot import AdminHelperBot, insert_reply
 from adminhelperbot.config import Config
 from adminhelperbot.parser import split_sections
@@ -290,3 +291,88 @@ def test_archiving_decided_requests_can_be_turned_off(tmp_path):
     w = decided_wiki()
     make_bot(w, tmp_path, archive_decided_requests=False).run_once()
     assert w.edits == []
+
+
+# ------------------------------------------------ loop hardening (Dec 2026)
+# The 30 Nov 2026 pod died with exit 137 and the 1 Dec 2026 pod with exit
+# 255, both with no traceback: the process stopped outside the old try
+# around run_once(). These tests pin the fix: a fatal exit in a run, a
+# failure in the wake-up maths, and assertbotfailed must all be survived,
+# with backoff instead of a 5-minute retry loop.
+
+def _loop_with_fake_sleep(wiki, bot, monkeypatch, max_sleeps):
+    """Run bot.loop() with a fake sleep; stop by raising Stop."""
+    sleeps = []
+
+    class Stop(Exception):
+        pass
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        wiki.clock += timedelta(seconds=seconds)
+        if len(sleeps) >= max_sleeps:
+            raise Stop
+
+    monkeypatch.setattr("adminhelperbot.bot.time.sleep", fake_sleep)
+    with pytest.raises(Stop):
+        bot.loop()
+    return sleeps
+
+
+def test_loop_survives_system_exit_in_run_once(wiki, tmp_path, monkeypatch):
+    bot = make_bot(wiki, tmp_path)
+    calls = {"n": 0}
+
+    def flaky():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise SystemExit(255)
+        if calls["n"] == 2:
+            raise RuntimeError("boom")
+        return None
+
+    monkeypatch.setattr(bot, "run_once", flaky)
+    sleeps = _loop_with_fake_sleep(wiki, bot, monkeypatch, max_sleeps=3)
+    assert calls["n"] == 3
+    assert sleeps[0] == 60.0
+    assert sleeps[1] == 120.0
+
+
+def test_loop_pauses_30_minutes_on_assertbotfailed(wiki, tmp_path, monkeypatch):
+    bot = make_bot(wiki, tmp_path)
+    calls = {"n": 0}
+
+    def flaky():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise APIError("assertbotfailed", "no bot right")
+        return None
+
+    monkeypatch.setattr(bot, "run_once", flaky)
+    sleeps = _loop_with_fake_sleep(wiki, bot, monkeypatch, max_sleeps=2)
+    assert calls["n"] == 2
+    assert sleeps[0] == 1800.0
+
+
+def test_loop_survives_clock_failure(wiki, tmp_path, monkeypatch):
+    bot = make_bot(wiki, tmp_path)
+    orig_now = bot.api.now
+    calls = {"n": 0}
+
+    def flaky_now():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("clock boom")
+        return orig_now()
+
+    monkeypatch.setattr(bot.api, "now", flaky_now)
+    sleeps = _loop_with_fake_sleep(wiki, bot, monkeypatch, max_sleeps=2)
+    assert calls["n"] > 1
+    assert sleeps[0] == 60.0
+
+
+def test_missing_cache_does_not_survive_a_run(wiki, tmp_path):
+    bot = make_bot(wiki, tmp_path)
+    bot._missing_cache["SomeNameThatNeverAppears"] = True
+    bot.run_once()
+    assert "SomeNameThatNeverAppears" not in bot._missing_cache

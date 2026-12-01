@@ -146,7 +146,7 @@ For the full deployment steps (bot account, bot flag, Toolforge), see **[docs/de
 
 | Situation | What to do |
 |---|---|
-| **Pause from the wiki** (no server access) | Edit the stop page set as `run_page` in `config.json` (currently `ব্যবহারকারী:MdsShakil/খেলাঘর_২`) and replace `চালু` with anything else, e.g. `বন্ধ`. Editing stops within about 5 minutes. Change it back to resume. |
+| **Pause from the wiki** (no server access) | Edit the stop page set as `run_page` in `config.json` (currently `ব্যবহারকারী:ShakilBoT/অবস্থা`) and replace `চালু` with anything else, e.g. `বন্ধ`. Editing stops within about 5 minutes. Change it back to resume. |
 | **Kill the Toolforge job** | `toolforge jobs delete adminhelperbot` (a continuous job restarts itself if only the process dies). Start again with `toolforge jobs load jobs.yaml`. |
 | **Restart after a config/text change** | `toolforge jobs restart adminhelperbot` |
 | **Local run** | Press `Ctrl+C`, or run `pkill -f adminhelperbot` |
@@ -184,7 +184,7 @@ All technical settings live in **[`config.json`](config.json)** in the repositor
 | `assert_mode` | `"bot"` | `"user"` until the account has the bot flag |
 | `maxlag` | `5` | MediaWiki `maxlag` value |
 | `max_edits_per_run` | `25` | Safety limit per check |
-| `run_page` | `"ব্যবহারকারী:MdsShakil/খেলাঘর_২"` | Emergency stop page; the bot edits only while this page contains `চালু`. **The page must exist and contain `চালু` before the first run**; set `null` to disable the feature. |
+| `run_page` | `"ব্যবহারকারী:ShakilBoT/অবস্থা"` | Emergency stop page; the bot edits only while this page contains `চালু`. **The page must exist and contain `চালু` before the first run**; set `null` to disable the feature. |
 | `texts_file` | `null` | Use a different Bangla texts file (`null` = `adminhelperbot/texts.toml`) |
 | `state_file` | `"state.json"` | Small file where the bot remembers when it first saw things |
 | `dry_run` | `false` | Never edit, only log |

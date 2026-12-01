@@ -35,11 +35,20 @@ def main(argv=None) -> int:
     if args.dry_run:
         cfg.dry_run = True
     bot = AdminHelperBot(cfg)
-    bot.setup()
-    if args.once:
-        bot.run_once()
-    else:
-        bot.loop()
+    try:
+        bot.setup()
+        if args.once:
+            bot.run_once()
+        else:
+            bot.loop()
+    except KeyboardInterrupt:
+        logging.getLogger("adminhelperbot").info("Interrupted, shutting down")
+        return 130
+    except BaseException:
+        # Log the traceback instead of dying silently (the 1 Dec 2026
+        # exit 255 pod left no traceback in the Toolforge log).
+        logging.getLogger("adminhelperbot").exception("Fatal error")
+        return 1
     return 0
 
 
