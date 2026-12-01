@@ -5,4 +5,8 @@
   command: cd $HOME/AdminHelperBOT && venv/bin/python -m adminhelperbot
   image: python3.11
   continuous: true
+  # Default Toolforge job memory is 512Mi; the 30 Nov 2026 pod was killed
+  # with exit 137 (SIGKILL, usually OOM). Give the long-running parser
+  # headroom. Field name is `mem:` in the jobs framework.
+  mem: 1Gi
   emails: onfailure

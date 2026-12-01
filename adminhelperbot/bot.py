@@ -56,7 +56,6 @@ class AdminHelperBot:
         self.state = self._load_state()
         self._dry_handled: Set[str] = set()
         self._missing_cache: Dict[str, bool] = {}
-
     # ------------------------------------------------------------------ setup
     def setup(self) -> None:
         if self.cfg.username and self.cfg.password:
@@ -179,6 +178,16 @@ class AdminHelperBot:
             if exc.code == "editconflict":
                 log.warning("Edit conflict, will retry with fresh text")
                 return False
+            if exc.code == "assertbotfailed":
+                # Seen live on 27 Nov 2026: the bot retried the same edit
+                # every 5 minutes for hours. The account (ShakilBoT, branded
+                # AdminHelperBot) must have the bot right for assert=bot;
+                # without it no edit can succeed, so say so plainly and let
+                # loop() back off instead of spinning.
+                log.error("Bot account lacks the bot right (assertbotfailed); "
+                          "edits cannot succeed with assert=%s. Check the "
+                          "bot flag for the logged-in account.",
+                          self.cfg.assert_mode)
             raise
         edit = result.get("edit", {})
         if edit.get("result") != "Success":
@@ -189,6 +198,10 @@ class AdminHelperBot:
     # ------------------------------------------------------------------ run
     def run_once(self) -> Optional[datetime]:
         """Process the noticeboard once. Returns the next time a WAIT is due."""
+        # Heading-name lookups are only deduplicated within one run; clear
+        # the cache each run so it cannot grow unbounded over days of
+        # continuous running (one contributor to the 30 Nov 2026 exit 137).
+        self._missing_cache.clear()
         if not self.run_allowed():
             log.warning("Run page %s does not allow editing; skipping", self.cfg.run_page)
             return None
@@ -279,20 +292,57 @@ class AdminHelperBot:
                 r.accounts = [a for a in r.accounts if not a.from_heading_text]
 
     def loop(self) -> None:
+        """Run forever, surviving a single bad run instead of dying on it.
+
+        The 30 Nov 2026 pod died with exit 137 (SIGKILL, usually OOM) and
+        the 1 Dec 2026 pod with exit 255, both with no traceback in the
+        log: the process stopped abruptly, outside the old ``try`` around
+        ``run_once()``. So the whole iteration -- clock reads, wake-up
+        maths and logging -- is guarded here, and ``run_once()`` failures
+        are caught as ``BaseException`` (except ``KeyboardInterrupt``), so
+        a fatal exit such as ``SystemExit`` cannot kill a continuous job.
+        Only the actual ``time.sleep()`` is left unguarded, so Ctrl+C and
+        the test harness that stops the loop by raising from sleep still
+        work. On failure the bot backs off (up to 30 min, and a full
+        30 min for ``assertbotfailed``, where retrying every 5 min is
+        useless); on success the timing is exactly as before.
+        """
         interval = timedelta(minutes=self.cfg.check_interval_minutes)
+        failures = 0
         while True:
-            started = self.api.now()
+            sleep_for = 60.0
             try:
-                next_due = self.run_once()
-            except Exception:   # keep the bot alive; log and try again later
-                log.exception("Run failed")
-                next_due = None
-            next_tick = started + interval
-            wake = next_tick
-            if next_due is not None and next_due < next_tick:
-                wake = next_due + timedelta(seconds=5)   # act right when due
-            sleep_for = max(15.0, (wake - self.api.now()).total_seconds())
-            log.info("Next check at %s (in %.0fs)",
-                     (self.api.now() + timedelta(seconds=sleep_for)).strftime("%H:%M:%S"),
-                     sleep_for)
+                started = self.api.now()
+                failed: Optional[BaseException] = None
+                next_due: Optional[datetime] = None
+                try:
+                    next_due = self.run_once()
+                except KeyboardInterrupt:
+                    raise
+                except BaseException as exc:  # noqa: BLE001 - keep alive
+                    failed = exc
+                    log.exception("Run failed")
+                if failed is None:
+                    failures = 0
+                    next_tick = started + interval
+                    wake = next_tick
+                    if next_due is not None and next_due < next_tick:
+                        wake = next_due + timedelta(seconds=5)
+                    sleep_for = max(15.0, (wake - self.api.now()).total_seconds())
+                else:
+                    failures += 1
+                    if isinstance(failed, APIError) and failed.code == "assertbotfailed":
+                        sleep_for = 1800.0
+                        log.error("Pausing edits for 30 minutes: bot right "
+                                  "missing (assertbotfailed)")
+                    else:
+                        sleep_for = min(1800.0, 60.0 * (2 ** min(failures - 1, 4)))
+                log.info("Next check at %s (in %.0fs)",
+                         (self.api.now() + timedelta(seconds=sleep_for)).strftime("%H:%M:%S"),
+                         sleep_for)
+            except KeyboardInterrupt:
+                raise
+            except BaseException:  # noqa: BLE001 - keep alive
+                log.exception("Loop iteration failed; retrying in 60s")
+                sleep_for = 60.0
             time.sleep(sleep_for)
